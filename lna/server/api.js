@@ -7,7 +7,7 @@ import { endAllSessions } from "./auth.js";
 import { notify } from "./notify.js";
 import { mailInfo, sendMail } from "./mail.js";
 import {
-  distanceM, istMinutes, istToISO, loadSettings, minToHhmm, nowMinutesIST, saveSettings, shiftResult,
+  distanceM, isLate, istMinutes, istToISO, loadSettings, minToHhmm, nowMinutesIST, saveSettings, shiftResult,
 } from "./settings.js";
 
 const bad = (msg, status = 400) => json({ error: msg }, status);
@@ -196,7 +196,7 @@ async function overview(env, me) {
   return json({
     user: { id: me.id, name: me.name, email: me.email, role: me.role, manager: manager?.name || null, since: sinceOf(me) },
     today, nowMin: nowMinutesIST(), weekend: cfg.weekend.has(weekday(today)), holiday: holiday?.name || null,
-    shift: { start: cfg.raw.shift_start, end: cfg.raw.shift_end, grace: cfg.grace, fullHours: Number(cfg.raw.full_day_hours) },
+    shift: { start: cfg.raw.shift_start, end: cfg.raw.shift_end },
     officeCheck: Boolean(cfg.office),
     attendance: att, onLeave, pendingApprovals: pending, openDays: openDays.map((d) => d.date), unread: unread.n,
   });
@@ -524,7 +524,7 @@ async function team(env, me, url) {
   const people = (dept ? all.filter((p) => p.department === dept) : all).filter((p) => sinceOf(p) <= date);
   const working = !cfg.weekend.has(weekday(date)) && !holiday;
   const dayOver = date < today || (date === today && nowMinutesIST() >= cfg.shiftEnd);
-  const lateNow = date < today || (date === today && nowMinutesIST() > cfg.shiftStart + cfg.grace);
+  const lateNow = date < today || (date === today && isLate(cfg, nowMinutesIST()));
 
   const c = { total: people.length, present: 0, office: 0, wfh: 0, onLeave: 0, late: 0, early: 0, notIn: 0, absent: 0, notOut: 0 };
   for (const p of people) {
@@ -567,7 +567,6 @@ function csvCell(v) {
 }
 const hhmm = (iso) => (iso ? minToHhmm(istMinutes(iso)) : "");
 const hours = (min) => (min === null || min === undefined ? "" : (min / 60).toFixed(2));
-const DAY_STATUS = { present: "Full day", half_day: "Half day", short: "Short hours" };
 
 async function report(env, me, url) {
   if (me.role === "employee") return bad("Not available.", 403);
@@ -601,13 +600,13 @@ async function report(env, me, url) {
       `SELECT a.*, r.name AS reviewer FROM attendance a LEFT JOIN users r ON r.id = a.reviewer_id
         WHERE a.user_id IN (${inList}) AND a.date BETWEEN ? AND ? ORDER BY a.date, a.user_id`
     ).bind(from, to).all();
-    columns = ["Date", "Employee ID", "Name", "Department", "Mode", "WFH approval", "Check-in", "Check-out", "Hours", "Day", "Late", "Left early", "Corrected"];
+    columns = ["Date", "Employee ID", "Name", "Department", "Mode", "WFH approval", "Check-in", "Check-out", "Hours", "Late arrival", "Early departure", "Corrected"];
     if (admin) columns.push("IP address", "Distance from office (m)");
     rows = results.map((a) => {
       const u = byId[a.user_id];
       const r = [a.date, u.employee_code, u.name, u.department, a.mode === "wfh" ? "Work from home" : "Office",
-        a.mode === "wfh" ? a.status : "", hhmm(a.check_in_at), hhmm(a.check_out_at), hours(a.worked_min),
-        a.check_out_at ? DAY_STATUS[a.day_status] || "" : "No check-out", a.late ? "Yes" : "", a.early ? "Yes" : "", a.corrected ? "Yes" : ""];
+        a.mode === "wfh" ? a.status : "", hhmm(a.check_in_at), a.check_out_at ? hhmm(a.check_out_at) : "No check-out", hours(a.worked_min),
+        a.late ? "Yes" : "", a.early ? "Yes" : "", a.corrected ? "Yes" : ""];
       if (admin) r.push(a.ip || "", a.distance_m ?? "");
       return r;
     });
@@ -630,7 +629,7 @@ async function report(env, me, url) {
       `SELECT user_id, start_date, end_date, half_day FROM leaves WHERE user_id IN (${inList}) AND status = 'approved' AND end_date >= ? AND start_date <= ?`
     ).bind(from, to).all();
     columns = ["Employee ID", "Name", "Department", "Designation", "Working days", "Days worked", "Office", "WFH (approved)", "WFH (not approved / waiting)",
-      "Leave days", "Absent", "Late arrivals", "Left early", "Full days", "Half days", "Short days", "No check-out", "Total hours", "Average hours / day"];
+      "Leave days", "Absent", "Late arrivals", "Early departures", "No check-out", "Total hours", "Average hours / day"];
     rows = users.map((u) => {
       const start = maxDate(from, sinceOf(u));
       const end = minDate(to, today);
@@ -649,8 +648,7 @@ async function report(env, me, url) {
         mine.filter((a) => a.mode === "office").length, mine.filter((a) => a.mode === "wfh" && a.status === "approved").length,
         mine.filter((a) => a.mode === "wfh" && a.status !== "approved").length, leaveDays,
         Math.max(0, working - workedOnWorking - leaveDays), mine.filter((a) => a.late).length, mine.filter((a) => a.early).length,
-        mine.filter((a) => a.day_status === "present").length, mine.filter((a) => a.day_status === "half_day").length,
-        mine.filter((a) => a.day_status === "short").length, mine.filter((a) => !a.check_out_at && a.date < today).length,
+        mine.filter((a) => !a.check_out_at && a.date < today).length,
         hours(totalMin), withHours ? hours(Math.round(totalMin / withHours)) : ""];
     });
   }

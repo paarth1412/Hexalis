@@ -5,11 +5,8 @@ import { nowISO, todayIST } from "./util.js";
 const IST_OFFSET_MIN = 330;
 
 export const DEFAULTS = {
-  shift_start: "09:30",
-  shift_end: "18:30",
-  grace_min: "15",
-  full_day_hours: "8",
-  half_day_hours: "4",
+  shift_start: "10:00",
+  shift_end: "18:00",
   weekend: "0,6",
   idle_minutes: "60",
   office_lat: "",
@@ -35,9 +32,6 @@ function build(results) {
     raw: s,
     shiftStart: hhmmToMin(s.shift_start),
     shiftEnd: hhmmToMin(s.shift_end),
-    grace: Number(s.grace_min) || 0,
-    fullMin: Number(s.full_day_hours) * 60,
-    halfMin: Number(s.half_day_hours) * 60,
     weekend: new Set(s.weekend.split(",").filter((x) => x !== "").map(Number)),
     idleMinutes: Number(s.idle_minutes) || 60,
     office: s.office_lat !== "" && s.office_lon !== "" && Number(s.office_radius_m) > 0
@@ -48,7 +42,7 @@ function build(results) {
 // Validates and stores whatever subset of settings the admin sent.
 export async function saveSettings(env, body) {
   const out = {};
-  const time = (k) => { if (body[k] !== undefined) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(body[k])) throw new Error("Enter times as HH:MM, e.g. 09:30."); out[k] = body[k]; } };
+  const time = (k) => { if (body[k] !== undefined) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(body[k])) throw new Error("Enter times as HH:MM, e.g. 10:00."); out[k] = body[k]; } };
   const num = (k, min, max, label) => {
     if (body[k] === undefined) return;
     const n = Number(body[k]);
@@ -56,9 +50,6 @@ export async function saveSettings(env, body) {
     out[k] = String(n);
   };
   time("shift_start"); time("shift_end");
-  num("grace_min", 0, 180, "Grace period");
-  num("full_day_hours", 1, 16, "Full-day hours");
-  num("half_day_hours", 0.5, 12, "Half-day hours");
   num("idle_minutes", 10, 720, "Idle sign-out");
   if (body.weekend !== undefined) {
     const days = [...new Set(String(body.weekend).split(",").filter((x) => x !== "").map(Number))];
@@ -80,7 +71,6 @@ export async function saveSettings(env, body) {
   clearSettingsCache();
   const merged = { ...(await loadSettings(env)).raw, ...out };
   if (hhmmToMin(merged.shift_end) <= hhmmToMin(merged.shift_start)) throw new Error("The shift must end after it starts.");
-  if (Number(merged.half_day_hours) >= Number(merged.full_day_hours)) throw new Error("Half-day hours must be fewer than full-day hours.");
   const stmt = "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
   const writes = Object.entries(out).map(([k, v]) => env.DB.prepare(stmt).bind(k, v));
   if (writes.length) await env.DB.batch(writes);
@@ -108,19 +98,23 @@ export function istToISO(date, hhmm) {
 }
 export const nowMinutesIST = () => istMinutes(nowISO());
 
+// Late: after the shift starts. Early: before it ends. There is no grace period.
+export const isLate = (cfg, min) => min > cfg.shiftStart;
+const isEarly = (cfg, min) => min < cfg.shiftEnd;
+
 // Shift results for one attendance record. Stored when the day is recorded,
 // so changing the shift later doesn't rewrite history.
 export function shiftResult(cfg, checkInISO, checkOutISO) {
   const inMin = istMinutes(checkInISO);
-  const late = inMin > cfg.shiftStart + cfg.grace ? 1 : 0;
+  const late = isLate(cfg, inMin) ? 1 : 0;
   if (!checkOutISO) return { late, early: 0, worked_min: null, day_status: null };
   const worked = Math.max(0, Math.round((Date.parse(checkOutISO) - Date.parse(checkInISO)) / 60000));
   const outMin = istMinutes(checkOutISO);
   return {
     late,
-    early: outMin < cfg.shiftEnd ? 1 : 0,
+    early: isEarly(cfg, outMin) ? 1 : 0,
     worked_min: worked,
-    day_status: worked >= cfg.fullMin ? "present" : worked >= cfg.halfMin ? "half_day" : "short",
+    day_status: null,   // full / half day marking is no longer used
   };
 }
 

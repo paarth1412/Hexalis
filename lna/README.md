@@ -122,8 +122,8 @@ can be added when going live.)
 - **Today:** check in (office or work from home), check out, month calendar, missed
   check-out reminders, and **corrections** (forgot to check in/out, wrong time, a whole
   missing day), for the last 15 days. Corrections go through the same approval rules as leave.
-- **Shift rules:** late after shift start + grace, left early, and Full day / Half day /
-  Short hours from hours worked. Set under Settings → Shift and working week, along with
+- **Shift rules:** 10 am to 6 pm. Checking in after 10:00 is a late arrival and checking out
+  before 18:00 is an early departure; there is no grace period. Set under Settings → Shift and working week, along with
   the weekly days off and the idle sign-out time.
 - **Office location check (optional):** when a radius is set, an office check-in only works
   near the office. Location is read once at check-in; only the distance is kept.

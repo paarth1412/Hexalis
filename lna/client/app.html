@@ -48,7 +48,6 @@
   const hhmmIST = (iso) => iso ? new Date(iso).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
   const toMin = (s) => { const [h, m] = s.split(":").map(Number); return h * 60 + m; };
   const ROLE = { admin: "Admin", manager: "Manager", employee: "Employee" };
-  const DAY_STATUS = { present: "Full day", half_day: "Half day", short: "Short hours" };
   const chip = (status, text) => `<span class="chip chip--${esc(status)}">${esc(text || status[0].toUpperCase() + status.slice(1))}</span>`;
   const flag = (text, kind) => `<span class="flag ${kind ? "flag--" + kind : ""}">${esc(text)}</span>`;
   const notice = (kind, text) => `<p class="notice notice--${kind}" role="${kind === "err" ? "alert" : "status"}">${esc(text)}</p>`;
@@ -140,8 +139,7 @@
   // ---- Today ------------------------------------------------------------------------
   function greeting() { const h = +new Date().toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", hour12: false }); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; }
   const approverName = () => ME.user.role !== "admin" && ME.user.manager ? ME.user.manager : "an admin";
-  const shiftLine = () => `Shift ${ME.shift.start}–${ME.shift.end}${ME.shift.grace ? ` · late after ${hhmmLate()}` : ""}`;
-  const hhmmLate = () => { const m = toMin(ME.shift.start) + ME.shift.grace; return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`; };
+  const shiftLine = () => `Shift ${ME.shift.start}–${ME.shift.end}`;
 
   function todayCard() {
     const a = ME.attendance;
@@ -149,7 +147,7 @@
     if (a) {
       const mode = a.mode === "office" ? "Office" : "Work from home";
       const st = a.mode === "wfh" ? (a.status === "pending" ? chip("pending", `Waiting for ${approverName()}`) : a.status === "approved" ? chip("approved", "Approved") : chip("rejected", "Not approved")) : "";
-      const flags = [a.late ? flag("Late arrival") : "", a.early ? flag("Left early") : "", a.day_status ? flag(DAY_STATUS[a.day_status], a.day_status === "present" ? "info" : a.day_status === "short" ? "bad" : "") : ""].join("");
+      const flags = [a.late ? flag("Late arrival", "bad") : "", a.early ? flag("Early departure", "bad") : ""].join("");
       const remind = !a.check_out_at && ME.nowMin >= toMin(ME.shift.end) + 30 ? notice("info", `Your shift ended at ${ME.shift.end}. Remember to check out.`) : "";
       return `${remind}<div class="stat"><p class="big">${mode}</p>${st}</div>
         <p class="dim">Checked in at ${fmtTime(a.check_in_at)}${a.check_out_at ? ` · checked out at ${fmtTime(a.check_out_at)} · ${fmtHours(a.worked_min)} worked` : ""}</p>
@@ -189,10 +187,9 @@
         else if (a.status === "approved") { cls = "wfh"; label = "WFH"; }
         else if (a.status === "pending") { cls = "pending"; label = "WFH pending"; }
         else { cls = "absent"; label = "WFH declined"; }
-        if (a.late) flags += flag("Late");
-        if (a.day_status === "half_day") flags += flag("Half");
-        else if (a.day_status === "short") flags += flag("Short", "bad");
-        else if (!a.check_out_at && ds < d.today) flags += flag("No out", "bad");
+        if (a.late) flags += flag("Late", "bad");
+        if (a.early) flags += flag("Early out", "bad");
+        if (!a.check_out_at && ds < d.today) flags += flag("No out", "bad");
       }
       else if (hol[ds]) { cls = "off"; label = hol[ds]; }
       else if (lv && lv.status === "approved") { cls = "leave"; label = lv.half_day ? "Half day" : "Leave"; }
@@ -351,7 +348,7 @@
     const tiles = [
       [c.total, "People", ""], [c.present, "Checked in", "good"], [c.office, "At the office", "good"], [c.wfh, "Working from home", "good"],
       [c.onLeave, "On leave", ""], [c.late, "Late arrivals", c.late ? "warn" : ""], missing,
-      [c.notOut, "Didn't check out", c.notOut ? "bad" : ""], [c.early, "Left early", c.early ? "warn" : ""],
+      [c.notOut, "Didn't check out", c.notOut ? "bad" : ""], [c.early, "Early departure", c.early ? "bad" : ""],
       [c.pendingLeave + c.pendingWfh + c.pendingCorrections, "Requests waiting", c.pendingLeave + c.pendingWfh + c.pendingCorrections ? "warn" : ""],
     ].map(([n, label, k]) => `<div class="tile ${k ? "tile--" + k : ""}"><b>${n}</b><span>${label}</span></div>`).join("");
     const rows = d.people.map((p) => {
@@ -362,8 +359,8 @@
       else if (p.flag === "absent") st = chip("rejected", "Absent");
       else if (p.flag) st = `<span class="dim">Not checked in</span>`;
       else st = `<span class="dim">Day off</span>`;
-      const flags = [p.late ? flag("Late") : "", p.early ? flag("Left early") : "", p.flag === "not_out" ? flag("No check-out", "bad") : "", p.flag === "not_in_late" ? flag("Past start time") : "",
-        p.day_status ? flag(DAY_STATUS[p.day_status], p.day_status === "present" ? "info" : p.day_status === "short" ? "bad" : "") : "", p.corrected ? flag("Corrected", "info") : ""].join("");
+      const flags = [p.late ? flag("Late arrival", "bad") : "", p.early ? flag("Early departure", "bad") : "", p.flag === "not_out" ? flag("No check-out", "bad") : "", p.flag === "not_in_late" ? flag("Past start time") : "",
+        p.corrected ? flag("Corrected", "info") : ""].join("");
       return `<tr><td><b>${esc(p.name)}</b><div class="fine">${esc([p.employee_code, p.designation].filter(Boolean).join(" · ") || p.email)}</div></td>
         <td>${esc(p.department || "—")}</td><td>${st}${flags ? `<div>${flags}</div>` : ""}</td>
         <td>${fmtTime(p.check_in_at)}</td><td>${fmtTime(p.check_out_at)}</td><td>${fmtHours(p.worked_min)}</td></tr>`;
@@ -498,13 +495,10 @@
             <div class="grid g2">
               ${field("ss", "Shift starts", `<input class="input" id="ss" name="shift_start" type="time" required value="${esc(st.shift_start)}">`)}
               ${field("se", "Shift ends", `<input class="input" id="se" name="shift_end" type="time" required value="${esc(st.shift_end)}">`)}
-              ${field("sg", "Late after (minutes of grace)", `<input class="input" id="sg" name="grace_min" type="number" min="0" max="180" required value="${esc(st.grace_min)}">`)}
               ${field("si", "Sign out after idle (minutes)", `<input class="input" id="si" name="idle_minutes" type="number" min="10" max="720" required value="${esc(st.idle_minutes)}">`)}
-              ${field("sf", "Full day (hours)", `<input class="input" id="sf" name="full_day_hours" type="number" min="1" max="16" step="0.5" required value="${esc(st.full_day_hours)}">`)}
-              ${field("sh", "Half day (hours)", `<input class="input" id="sh" name="half_day_hours" type="number" min="0.5" max="12" step="0.5" required value="${esc(st.half_day_hours)}">`)}
             </div>
             <fieldset class="field"><legend class="label">Weekly days off</legend><div class="weekdays">${[1, 2, 3, 4, 5, 6, 0].map((n) => `<label class="check"><input type="checkbox" name="off_${n}" ${offs.includes(n) ? "checked" : ""}> ${DAYS[n]}</label>`).join("")}</div></fieldset>
-            <p class="fine">Under the half-day hours counts as "short hours". Changes apply to days recorded from now on.</p>
+            <p class="fine">Changes apply to days recorded from now on.</p>
           </section>
           <section class="card"><h2>Office location check</h2>
             <p class="dim">When on, an office check-in only works within this distance of the office. Your location is checked once at check-in; only the distance is kept. Set the radius to 0 to turn it off.</p>
@@ -757,7 +751,7 @@
         }), "Leave type saved.");
       case "settings": {
         const weekend = [0, 1, 2, 3, 4, 5, 6].filter((n) => fd.has("off_" + n)).join(",");
-        const keys = ["shift_start", "shift_end", "grace_min", "idle_minutes", "full_day_hours", "half_day_hours", "office_lat", "office_lon", "office_radius_m"];
+        const keys = ["shift_start", "shift_end", "idle_minutes", "office_lat", "office_lon", "office_radius_m"];
         return run(() => api("/admin/settings", { ...Object.fromEntries(keys.map((k) => [k, v[k]])), weekend }), "Settings saved.");
       }
       case "add-holiday":
