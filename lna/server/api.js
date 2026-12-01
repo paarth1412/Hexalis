@@ -7,7 +7,7 @@ import { endAllSessions } from "./auth.js";
 import { notify } from "./notify.js";
 import { mailInfo, sendMail } from "./mail.js";
 import {
-  distanceM, isLate, istMinutes, istToISO, loadSettings, minToHhmm, nowMinutesIST, saveSettings, shiftResult,
+  distanceM, isLate, istMinutes, istToISO, loadSettings, minToHhmm, nowMinutesIST, saveSettings, shiftOf, shiftResult,
 } from "./settings.js";
 
 const bad = (msg, status = 400) => json({ error: msg }, status);
@@ -196,7 +196,7 @@ async function overview(env, me) {
   return json({
     user: { id: me.id, name: me.name, email: me.email, role: me.role, manager: manager?.name || null, since: sinceOf(me) },
     today, nowMin: nowMinutesIST(), weekend: cfg.weekend.has(weekday(today)), holiday: holiday?.name || null,
-    shift: { start: cfg.raw.shift_start, end: cfg.raw.shift_end },
+    shift: { start: me.shift_start, end: me.shift_end },
     officeCheck: Boolean(cfg.office),
     attendance: att, onLeave, pendingApprovals: pending, openDays: openDays.map((d) => d.date), unread: unread.n,
   });
@@ -242,7 +242,7 @@ async function checkIn(env, me, body, request) {
   }
   const at = nowISO();
   const working = await isWorkingDay(env, cfg, today);
-  const late = working ? shiftResult(cfg, at, null).late : 0;
+  const late = working ? shiftResult(shiftOf(me), at, null).late : 0;
   // Office is accepted as-is; work from home waits for approval.
   const status = mode === "office" ? "approved" : "pending";
   await env.DB.prepare(
@@ -263,7 +263,7 @@ async function checkOut(env, me) {
   if (!row) return bad("Check in first.");
   if (row.check_out_at) return bad("You've already checked out today.");
   const at = nowISO();
-  const r = shiftResult(cfg, row.check_in_at, at);
+  const r = shiftResult(shiftOf(me), row.check_in_at, at);
   if (!(await isWorkingDay(env, cfg, today))) { r.late = 0; r.early = 0; }
   await env.DB.prepare("UPDATE attendance SET check_out_at = ?, early = ?, worked_min = ?, day_status = ? WHERE id = ?")
     .bind(at, r.early, r.worked_min, r.day_status, row.id).run();
@@ -337,7 +337,8 @@ async function applyCorrection(env, cfg, c, reviewer) {
   const outAt = c.check_out_at || row?.check_out_at || null;
   if (!inAt) return "There's no check-in for that day any more.";
   if (outAt && outAt <= inAt) return "With this change, check-out would be before check-in. Reject it and ask for a new one.";
-  const r = shiftResult(cfg, inAt, outAt);
+  const who = await env.DB.prepare("SELECT shift_start, shift_end FROM users WHERE id = ?").bind(c.user_id).first();
+  const r = shiftResult(shiftOf(who), inAt, outAt);
   if (!(await isWorkingDay(env, cfg, c.date))) { r.late = 0; r.early = 0; }
   if (row) {
     await env.DB.prepare("UPDATE attendance SET check_in_at = ?, check_out_at = ?, late = ?, early = ?, worked_min = ?, day_status = ?, corrected = 1 WHERE id = ?")
@@ -510,7 +511,7 @@ async function team(env, me, url) {
   const f = teamFilter(me);
   // The team, today's holiday and pending requests, all at the same time.
   const [{ results: all }, holiday, pend] = await Promise.all([env.DB.prepare(
-    `SELECT u.id, u.name, u.role, u.email, u.employee_code, u.department, u.designation, u.joining_date, u.created_at, u.dob,
+    `SELECT u.id, u.name, u.role, u.email, u.employee_code, u.department, u.designation, u.joining_date, u.created_at, u.dob, u.shift_start, u.shift_end,
             a.mode, a.status AS att_status, a.check_in_at, a.check_out_at, a.late, a.early, a.worked_min, a.day_status, a.corrected,
             (SELECT t.name || CASE WHEN l.half_day THEN ' (half day)' ELSE '' END FROM leaves l JOIN leave_types t ON t.id = l.leave_type_id
               WHERE l.user_id = u.id AND l.status = 'approved' AND ? BETWEEN l.start_date AND l.end_date LIMIT 1) AS leave_type
@@ -523,11 +524,14 @@ async function team(env, me, url) {
   const departments = [...new Set(all.map((p) => p.department).filter(Boolean))].sort();
   const people = (dept ? all.filter((p) => p.department === dept) : all).filter((p) => sinceOf(p) <= date);
   const working = !cfg.weekend.has(weekday(date)) && !holiday;
-  const dayOver = date < today || (date === today && nowMinutesIST() >= cfg.shiftEnd);
-  const lateNow = date < today || (date === today && isLate(cfg, nowMinutesIST()));
+  const nowMin = nowMinutesIST();
 
   const c = { total: people.length, present: 0, office: 0, wfh: 0, onLeave: 0, late: 0, early: 0, notIn: 0, absent: 0, notOut: 0 };
   for (const p of people) {
+    // Judged against each person's own shift.
+    const shift = shiftOf(p);
+    const dayOver = date < today || (date === today && nowMin >= shift.end);
+    const lateNow = date < today || (date === today && isLate(shift, nowMin));
     if (p.check_in_at) {
       c.present++; p.mode === "office" ? c.office++ : c.wfh++;
       if (p.late) c.late++;
@@ -544,7 +548,7 @@ async function team(env, me, url) {
   for (const p of people) { delete p.dob; delete p.created_at; }
   return json({
     date, today, weekend: cfg.weekend.has(weekday(date)), holiday: holiday?.name || null, working,
-    shift: { start: cfg.raw.shift_start, end: cfg.raw.shift_end }, departments, department: dept,
+    departments, department: dept,
     counts: { ...c, pendingLeave: pend.filter((x) => x.kind === "leave").length, pendingWfh: pend.filter((x) => x.kind === "wfh").length, pendingCorrections: pend.filter((x) => x.kind === "correction").length },
     birthdays, people,
   });
@@ -669,7 +673,7 @@ async function report(env, me, url) {
 const PROFILE_FIELDS = { phone: 20, dob: 10, address: 300, emergency_name: 80, emergency_relation: 40, emergency_phone: 20 };
 async function getProfile(env, id) {
   return env.DB.prepare(
-    `SELECT u.name, u.email, u.role, u.employee_code, u.department, u.designation, u.joining_date,
+    `SELECT u.name, u.email, u.role, u.employee_code, u.department, u.designation, u.joining_date, u.shift_start, u.shift_end,
             u.phone, u.dob, u.address, u.emergency_name, u.emergency_relation, u.emergency_phone, u.email_notify, m.name AS manager
        FROM users u LEFT JOIN users m ON m.id = u.manager_id WHERE u.id = ?`
   ).bind(id).first();
@@ -710,7 +714,7 @@ function adminOnly(me) { return me.role === "admin" ? null : bad("Admins only.",
 async function people(env) {
   const { results } = await env.DB.prepare(
     `SELECT u.id, u.name, u.email, u.role, u.manager_id, m.name AS manager, u.active, u.last_login_at, u.created_at,
-            u.employee_code, u.department, u.designation, u.joining_date,
+            u.employee_code, u.department, u.designation, u.joining_date, u.shift_start, u.shift_end,
             u.phone, u.emergency_name, u.emergency_relation, u.emergency_phone
        FROM users u LEFT JOIN users m ON m.id = u.manager_id ORDER BY u.active DESC, u.name`
   ).all();
@@ -725,13 +729,17 @@ async function validManager(env, managerId, selfId) {
   return { id: m.id };
 }
 // Work details the admin sets: employee ID, department, designation, joining date.
-async function workFields(env, body, selfId) {
+async function workFields(env, body, selfId, current = {}) {
   const w = {
     employee_code: str(body.employee_code, 20).toUpperCase() || null,
     department: str(body.department, 60) || null,
     designation: str(body.designation, 60) || null,
     joining_date: str(body.joining_date, 10) || null,
+    shift_start: body.shift_start ?? current.shift_start ?? "10:00",
+    shift_end: body.shift_end ?? current.shift_end ?? "18:00",
   };
+  if (![w.shift_start, w.shift_end].every((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t))) return { error: "Enter shift times as HH:MM, e.g. 10:00." };
+  if (w.shift_end <= w.shift_start) return { error: "The shift must end after it starts." };
   if (w.employee_code && !/^[A-Z0-9-]+$/.test(w.employee_code)) return { error: "Employee ID can use letters, numbers and dashes." };
   if (w.joining_date && !isValidDate(w.joining_date)) return { error: "Enter a valid joining date." };
   if (w.employee_code) {
@@ -753,9 +761,9 @@ async function addPerson(env, me, body) {
   if (wf.error) return bad(wf.error);
   if (await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first()) return bad("Someone already has that email.");
   const r = await env.DB.prepare(
-    `INSERT INTO users (email, name, role, manager_id, must_change, employee_code, department, designation, joining_date)
-     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?) RETURNING id`
-  ).bind(email, name, body.role, mgr.id, wf.w.employee_code, wf.w.department, wf.w.designation, wf.w.joining_date).first();
+    `INSERT INTO users (email, name, role, manager_id, must_change, employee_code, department, designation, joining_date, shift_start, shift_end)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?) RETURNING id`
+  ).bind(email, name, body.role, mgr.id, wf.w.employee_code, wf.w.department, wf.w.designation, wf.w.joining_date, wf.w.shift_start, wf.w.shift_end).first();
   await audit(env, me.id, "admin.person_added", { email, role: body.role });
   await notify(env, [r.id], "Welcome to HEXALIS Leave & Attendance. Add your phone and emergency contact under Account.", "account", {
     email: {
@@ -776,9 +784,9 @@ async function updatePerson(env, me, id, body) {
   if (!ROLES.includes(role)) return bad("Choose a role.");
   const mgr = body.manager_id !== undefined ? await validManager(env, body.manager_id, person.id) : { id: person.manager_id };
   if (mgr.error) return bad(mgr.error);
-  let w = { employee_code: person.employee_code, department: person.department, designation: person.designation, joining_date: person.joining_date };
+  let w = { employee_code: person.employee_code, department: person.department, designation: person.designation, joining_date: person.joining_date, shift_start: person.shift_start, shift_end: person.shift_end };
   if (body.department !== undefined || body.employee_code !== undefined) {
-    const wf = await workFields(env, body, person.id);
+    const wf = await workFields(env, body, person.id, person);
     if (wf.error) return bad(wf.error);
     w = wf.w;
   }
@@ -790,10 +798,10 @@ async function updatePerson(env, me, id, body) {
     // Anyone who reported to this person now reports to nobody (admins approve).
     await env.DB.prepare("UPDATE users SET manager_id = NULL WHERE manager_id = ?").bind(id).run();
   }
-  await env.DB.prepare("UPDATE users SET name = ?, role = ?, manager_id = ?, active = ?, employee_code = ?, department = ?, designation = ?, joining_date = ? WHERE id = ?")
-    .bind(name, role, mgr.id, active, w.employee_code, w.department, w.designation, w.joining_date, id).run();
+  await env.DB.prepare("UPDATE users SET name = ?, role = ?, manager_id = ?, active = ?, employee_code = ?, department = ?, designation = ?, joining_date = ?, shift_start = ?, shift_end = ? WHERE id = ?")
+    .bind(name, role, mgr.id, active, w.employee_code, w.department, w.designation, w.joining_date, w.shift_start, w.shift_end, id).run();
   if (!active) await endAllSessions(env, id); // disabling signs them out everywhere, immediately
-  await audit(env, me.id, "admin.person_updated", { id, role, active });
+  await audit(env, me.id, "admin.person_updated", { id, role, active, shift: `${w.shift_start}-${w.shift_end}` });
   return json({ ok: true });
 }
 

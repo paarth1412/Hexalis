@@ -30,7 +30,7 @@ export async function currentSession(env, request) {
   const id = await sha256(token);
   const row = await env.DB.prepare(
     `SELECT s.id AS session_id, s.expires_at, s.last_seen_at, s.created_at AS session_started, u.id, u.email, u.name, u.role, u.manager_id, u.must_change, u.active,
-            u.joining_date, u.department, u.created_at AS user_created,
+            u.joining_date, u.department, u.shift_start, u.shift_end, u.created_at AS user_created,
             (SELECT value FROM settings WHERE key = 'idle_minutes') AS idle_minutes
        FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?`
   ).bind(id).first();

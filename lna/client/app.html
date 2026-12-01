@@ -362,7 +362,7 @@
       const flags = [p.late ? flag("Late arrival", "bad") : "", p.early ? flag("Early departure", "bad") : "", p.flag === "not_out" ? flag("No check-out", "bad") : "", p.flag === "not_in_late" ? flag("Past start time") : "",
         p.corrected ? flag("Corrected", "info") : ""].join("");
       return `<tr><td><b>${esc(p.name)}</b><div class="fine">${esc([p.employee_code, p.designation].filter(Boolean).join(" · ") || p.email)}</div></td>
-        <td>${esc(p.department || "—")}</td><td>${st}${flags ? `<div>${flags}</div>` : ""}</td>
+        <td>${esc(p.department || "—")}</td><td>${esc(`${p.shift_start}–${p.shift_end}`)}</td><td>${st}${flags ? `<div>${flags}</div>` : ""}</td>
         <td>${fmtTime(p.check_in_at)}</td><td>${fmtTime(p.check_out_at)}</td><td>${fmtHours(p.worked_min)}</td></tr>`;
     }).join("");
     const deptSel = d.departments.length > 1 || TEAM_DEPT
@@ -372,8 +372,8 @@
       ${d.holiday ? notice("info", `${fmtDate(d.date)} is a holiday: ${d.holiday}.`) : d.weekend ? notice("info", `${fmtDate(d.date)} is a weekly day off.`) : ""}
       ${d.birthdays.length ? notice("ok", `Birthday today: ${d.birthdays.join(", ")}.`) : ""}
       <div class="tiles">${tiles}</div>
-      <section class="card">${rows ? `<div class="scroll"><table class="tbl"><thead><tr><th>Person</th><th>Department</th><th>Status</th><th>In</th><th>Out</th><th>Hours</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="empty">${ME.user.role === "admin" ? "Nobody here yet." : "Nobody reports to you yet. An admin sets this up under People."}</p>`}
-        ${live ? `<p class="fine mt">Updates every 30 seconds. Shift ${d.shift.start}–${d.shift.end}.</p>` : ""}</section>
+      <section class="card">${rows ? `<div class="scroll"><table class="tbl"><thead><tr><th>Person</th><th>Department</th><th>Shift</th><th>Status</th><th>In</th><th>Out</th><th>Hours</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="empty">${ME.user.role === "admin" ? "Nobody here yet." : "Nobody reports to you yet. An admin sets this up under People."}</p>`}
+        ${live ? `<p class="fine mt">Updates every 30 seconds.</p>` : ""}</section>
       <section class="card mt" id="balCard"><div class="head"><h2>Leave balances</h2><button class="btn btn--ghost btn--sm" data-act="team-balances">Show</button></div></section>`;
     document.getElementById("td").addEventListener("change", (e) => { TEAM_DATE = e.target.value || ME.today; VIEWS.team(); });
     const ds = document.getElementById("tdept");
@@ -429,7 +429,9 @@
     ${field(`wc${k}`, "Employee ID", `<input class="input" id="wc${k}" name="employee_code" maxlength="20" value="${esc(p.employee_code || "")}" placeholder="e.g. HX-001">`)}
     ${field(`wd${k}`, "Department", `<input class="input" id="wd${k}" name="department" maxlength="60" list="depts" value="${esc(p.department || "")}">`)}
     ${field(`wg${k}`, "Designation", `<input class="input" id="wg${k}" name="designation" maxlength="60" value="${esc(p.designation || "")}">`)}
-    ${field(`wj${k}`, "Joining date", `<input class="input" id="wj${k}" name="joining_date" type="date" value="${esc(p.joining_date || "")}">`)}`;
+    ${field(`wj${k}`, "Joining date", `<input class="input" id="wj${k}" name="joining_date" type="date" value="${esc(p.joining_date || "")}">`)}
+    ${field(`ws${k}`, "Shift starts", `<input class="input" id="ws${k}" name="shift_start" type="time" required value="${esc(p.shift_start || "10:00")}">`)}
+    ${field(`wx${k}`, "Shift ends", `<input class="input" id="wx${k}" name="shift_end" type="time" required value="${esc(p.shift_end || "18:00")}">`)}`;
 
   VIEWS.people = async () => {
     const d = await api("/admin/people");
@@ -440,7 +442,7 @@
       else if (!p.last_login_at) tags.push(chip("pending", "Not signed in yet"));
       else tags.push(chip("approved", "Active"));
       return `<tr><td><b>${esc(p.name)}</b><div class="fine">${esc(p.email)}</div></td><td>${esc(p.employee_code || "—")}</td>
-        <td>${esc(p.department || "—")}<div class="fine">${esc(p.designation || "")}</div></td><td>${ROLE[p.role]}</td><td>${esc(p.manager || "—")}</td>
+        <td>${esc(p.department || "—")}<div class="fine">${esc(p.designation || "")}</div></td><td>${ROLE[p.role]}</td><td>${esc(`${p.shift_start}–${p.shift_end}`)}</td><td>${esc(p.manager || "—")}</td>
         <td>${tags.join(" ")}<div class="fine">${p.last_login_at ? "Last signed in " + fmtDate(p.last_login_at.slice(0, 10)) : "Never signed in"}</div></td>
         <td class="actions"><button class="btn btn--quiet btn--sm" data-act="edit-person" data-id="${p.id}">Edit</button>
         <button class="btn btn--quiet btn--sm" data-act="signout-person" data-id="${p.id}">Sign out</button>
@@ -460,7 +462,7 @@
         </form>
         <p class="fine">They sign in with their @hexalis.in Google account; there's no password to share. Leave and "missing" days count from the joining date, so set it for everyone.</p>
       </section>${deptList()}
-      <section class="card mt"><div class="scroll"><table class="tbl"><thead><tr><th>Person</th><th>ID</th><th>Department</th><th>Role</th><th>Reports to</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+      <section class="card mt"><div class="scroll"><table class="tbl"><thead><tr><th>Person</th><th>ID</th><th>Department</th><th>Role</th><th>Shift</th><th>Reports to</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
   };
 
   // ---- Settings (admin) -------------------------------------------------------------
@@ -491,14 +493,12 @@
     view.innerHTML = `${flashHtml()}<div class="head"><div><p class="eyebrow">Admin</p><h1>Settings</h1></div></div>
       <form data-form="settings">
         <div class="grid g2">
-          <section class="card"><h2>Shift and working week</h2>
+          <section class="card"><h2>Working week</h2>
             <div class="grid g2">
-              ${field("ss", "Shift starts", `<input class="input" id="ss" name="shift_start" type="time" required value="${esc(st.shift_start)}">`)}
-              ${field("se", "Shift ends", `<input class="input" id="se" name="shift_end" type="time" required value="${esc(st.shift_end)}">`)}
               ${field("si", "Sign out after idle (minutes)", `<input class="input" id="si" name="idle_minutes" type="number" min="10" max="720" required value="${esc(st.idle_minutes)}">`)}
             </div>
             <fieldset class="field"><legend class="label">Weekly days off</legend><div class="weekdays">${[1, 2, 3, 4, 5, 6, 0].map((n) => `<label class="check"><input type="checkbox" name="off_${n}" ${offs.includes(n) ? "checked" : ""}> ${DAYS[n]}</label>`).join("")}</div></fieldset>
-            <p class="fine">Changes apply to days recorded from now on.</p>
+            <p class="fine">Each person's shift is set under People. Changes apply to days recorded from now on.</p>
           </section>
           <section class="card"><h2>Office location check</h2>
             <p class="dim">When on, an office check-in only works within this distance of the office. Your location is checked once at check-in; only the distance is kept. Set the radius to 0 to turn it off.</p>
@@ -511,7 +511,7 @@
             <p class="fine">Tip: 150–300 m works for most offices; phone location can be off by 50 m or more indoors.</p>
           </section>
         </div>
-        <button class="btn mt" type="submit">Save shift and office settings</button>
+        <button class="btn mt" type="submit">Save settings</button>
       </form>
       <section class="card mt"><h2>Leave types</h2>
         <p class="dim">Leave "Days per year" blank for no limit (for example unpaid leave or absence). "1 day every N days" gives a day for every N days completed, up to the yearly total; "Built up monthly" gives 1/12 a month. Both count from 1 January or the joining date. Unused leave doesn't carry into the next year.</p>
@@ -570,7 +570,7 @@
     const u = ME.user;
     const p = (await api("/profile")).profile;
     const info = [["Email", p.email], ["Employee ID", p.employee_code], ["Department", p.department], ["Designation", p.designation],
-      ["Joined", p.joining_date ? fmtDate(p.joining_date) : ""], ["Reports to", p.manager || (u.role === "employee" ? "No manager (admins approve)" : "")],
+      ["Joined", p.joining_date ? fmtDate(p.joining_date) : ""], ["Shift", `${ME.shift.start}–${ME.shift.end}`], ["Reports to", p.manager || (u.role === "employee" ? "No manager (admins approve)" : "")],
       ["Your requests go to", u.role === "employee" ? (u.manager ? u.manager + " or an admin" : "An admin") : "An admin"]]
       .filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("");
     view.innerHTML = `${flashHtml()}<div class="head"><div><p class="eyebrow">${ROLE[u.role]}</p><h1>${esc(u.name)}</h1></div></div>
@@ -716,7 +716,7 @@
     finally { delete f.dataset.busy; buttons.forEach((b) => { b.disabled = false; }); }
   });
   async function submitForm(f, fd, v, btn) {
-    const work = { employee_code: v.employee_code, department: v.department, designation: v.designation, joining_date: v.joining_date };
+    const work = { employee_code: v.employee_code, department: v.department, designation: v.designation, joining_date: v.joining_date, shift_start: v.shift_start, shift_end: v.shift_end };
     switch (f.dataset.form) {
       case "leave": {
         const file = fd.get("doc");
@@ -751,7 +751,7 @@
         }), "Leave type saved.");
       case "settings": {
         const weekend = [0, 1, 2, 3, 4, 5, 6].filter((n) => fd.has("off_" + n)).join(",");
-        const keys = ["shift_start", "shift_end", "idle_minutes", "office_lat", "office_lon", "office_radius_m"];
+        const keys = ["idle_minutes", "office_lat", "office_lon", "office_radius_m"];
         return run(() => api("/admin/settings", { ...Object.fromEntries(keys.map((k) => [k, v[k]])), weekend }), "Settings saved.");
       }
       case "add-holiday":

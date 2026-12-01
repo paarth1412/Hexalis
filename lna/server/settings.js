@@ -1,12 +1,10 @@
-// Admin-editable settings (Settings → Office & shift) and the shift arithmetic
-// that uses them. India has no daylight saving, so IST is always UTC+5:30.
+// Admin-editable settings (Settings) and the shift arithmetic. Each person has
+// their own shift, set under People. India has no daylight saving, so IST is always UTC+5:30.
 import { nowISO, todayIST } from "./util.js";
 
 const IST_OFFSET_MIN = 330;
 
 export const DEFAULTS = {
-  shift_start: "10:00",
-  shift_end: "18:00",
   weekend: "0,6",
   idle_minutes: "60",
   office_lat: "",
@@ -30,8 +28,6 @@ function build(results) {
   for (const r of results) if (r.key in DEFAULTS) s[r.key] = r.value;
   return {
     raw: s,
-    shiftStart: hhmmToMin(s.shift_start),
-    shiftEnd: hhmmToMin(s.shift_end),
     weekend: new Set(s.weekend.split(",").filter((x) => x !== "").map(Number)),
     idleMinutes: Number(s.idle_minutes) || 60,
     office: s.office_lat !== "" && s.office_lon !== "" && Number(s.office_radius_m) > 0
@@ -42,14 +38,12 @@ function build(results) {
 // Validates and stores whatever subset of settings the admin sent.
 export async function saveSettings(env, body) {
   const out = {};
-  const time = (k) => { if (body[k] !== undefined) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(body[k])) throw new Error("Enter times as HH:MM, e.g. 10:00."); out[k] = body[k]; } };
   const num = (k, min, max, label) => {
     if (body[k] === undefined) return;
     const n = Number(body[k]);
     if (body[k] === "" || !Number.isFinite(n) || n < min || n > max) throw new Error(`${label} must be between ${min} and ${max}.`);
     out[k] = String(n);
   };
-  time("shift_start"); time("shift_end");
   num("idle_minutes", 10, 720, "Idle sign-out");
   if (body.weekend !== undefined) {
     const days = [...new Set(String(body.weekend).split(",").filter((x) => x !== "").map(Number))];
@@ -69,8 +63,6 @@ export async function saveSettings(env, body) {
     out.office_radius_m = String(r);
   }
   clearSettingsCache();
-  const merged = { ...(await loadSettings(env)).raw, ...out };
-  if (hhmmToMin(merged.shift_end) <= hhmmToMin(merged.shift_start)) throw new Error("The shift must end after it starts.");
   const stmt = "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
   const writes = Object.entries(out).map(([k, v]) => env.DB.prepare(stmt).bind(k, v));
   if (writes.length) await env.DB.batch(writes);
@@ -98,21 +90,23 @@ export function istToISO(date, hhmm) {
 }
 export const nowMinutesIST = () => istMinutes(nowISO());
 
-// Late: after the shift starts. Early: before it ends. There is no grace period.
-export const isLate = (cfg, min) => min > cfg.shiftStart;
-const isEarly = (cfg, min) => min < cfg.shiftEnd;
+// Each person's own shift, in minutes since midnight India time.
+export const shiftOf = (u) => ({ start: hhmmToMin(u.shift_start), end: hhmmToMin(u.shift_end) });
+// Late: after their shift starts. Early: before it ends. There is no grace period.
+export const isLate = (shift, min) => min > shift.start;
+const isEarly = (shift, min) => min < shift.end;
 
 // Shift results for one attendance record. Stored when the day is recorded,
 // so changing the shift later doesn't rewrite history.
-export function shiftResult(cfg, checkInISO, checkOutISO) {
+export function shiftResult(shift, checkInISO, checkOutISO) {
   const inMin = istMinutes(checkInISO);
-  const late = isLate(cfg, inMin) ? 1 : 0;
+  const late = isLate(shift, inMin) ? 1 : 0;
   if (!checkOutISO) return { late, early: 0, worked_min: null, day_status: null };
   const worked = Math.max(0, Math.round((Date.parse(checkOutISO) - Date.parse(checkInISO)) / 60000));
   const outMin = istMinutes(checkOutISO);
   return {
     late,
-    early: isEarly(cfg, outMin) ? 1 : 0,
+    early: isEarly(shift, outMin) ? 1 : 0,
     worked_min: worked,
     day_status: null,   // full / half day marking is no longer used
   };

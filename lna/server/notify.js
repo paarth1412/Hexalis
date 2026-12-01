@@ -1,7 +1,7 @@
 // Notifications: the in-app bell, plus an email when it's worth one.
 import { nowISO, todayIST } from "./util.js";
 import { enqueue, processOutbox, queueState } from "./mail.js";
-import { loadSettings, nowMinutesIST } from "./settings.js";
+import { nowMinutesIST } from "./settings.js";
 
 // userIds may repeat or include nulls; each person gets one copy.
 //   email:    { subject, body? } to also email it (body defaults to the text)
@@ -19,15 +19,15 @@ export async function notify(env, userIds, text, link = null, { email = null, se
   }
 }
 
-// Once a day, an hour after the shift ends, remind anyone still checked in.
+// An hour after their own shift ends (11:55 pm at the latest), remind anyone still
+// checked in. Marking the row first means each reminder is only ever sent once.
 async function checkoutReminders(env) {
-  const cfg = await loadSettings(env);
-  if (nowMinutesIST() < cfg.shiftEnd + 60) return;
   const today = todayIST();
-  // Claim today's run, so only one request ever sends the reminders.
-  const claimed = await env.DB.prepare("UPDATE settings SET value = ? WHERE key = 'reminders_sent_on' AND value != ? RETURNING key").bind(today, today).first();
-  if (!claimed) return;
-  const { results } = await env.DB.prepare("SELECT user_id FROM attendance WHERE date = ? AND check_out_at IS NULL").bind(today).all();
+  const { results } = await env.DB.prepare(
+    `UPDATE attendance SET reminded = 1 WHERE date = ? AND check_out_at IS NULL AND reminded = 0
+       AND (SELECT MIN(substr(u.shift_end, 1, 2) * 60 + substr(u.shift_end, 4, 2) + 60, 1435) FROM users u WHERE u.id = attendance.user_id) <= ?
+     RETURNING user_id`
+  ).bind(today, nowMinutesIST()).all();
   for (const r of results) {
     await notify(env, [r.user_id], `You haven't checked out today. Check out now, or request a correction tomorrow if you left earlier.`, "today",
       { email: { subject: "Reminder: you haven't checked out today" } });
